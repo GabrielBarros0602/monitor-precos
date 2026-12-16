@@ -1,9 +1,20 @@
-"""Monitor de preços: coleta uma lista de produtos, guarda o histórico e aponta o que mudou."""
+"""Monitor de preços: coleta uma lista de produtos, guarda o histórico e aponta o que mudou.
+
+Fluxo de uso:
+    python monitor_precos.py coletar --paginas 3     # coleta e grava uma "foto" dos preços
+    python monitor_precos.py comparar                # compara as duas coletas mais recentes
+    python monitor_precos.py exportar                # gera um relatório em Excel
+
+O site de demonstração é o books.toscrape.com, feito para treinar scraping.
+Para testes e demonstrações sem internet existe a opção --fonte-local.
+"""
 
 from __future__ import annotations
 
+import argparse
 import re
 import sqlite3
+import sys
 import time
 from dataclasses import dataclass
 from datetime import datetime
@@ -377,3 +388,75 @@ def exportar_excel(conexao: sqlite3.Connection, destino: Path, moeda: str = "R$"
 
     destino.parent.mkdir(parents=True, exist_ok=True)
     wb.save(destino)
+
+
+# --------------------------------------------------------------------------
+# Linha de comando
+# --------------------------------------------------------------------------
+def _brl(valor: Decimal) -> str:
+    inteiro, centavos = f"{valor:.2f}".split(".")
+    return f"R$ {int(inteiro):,}".replace(",", ".") + f",{centavos}"
+
+
+def _imprimir_mudancas(m: Mudancas) -> None:
+    print(f"Comparando {_data_br(m.data_anterior)} -> {_data_br(m.data_atual)}")
+    print(
+        f"  Subiram: {len(m.aumentos)} | Caíram: {len(m.reducoes)} | "
+        f"Novos: {len(m.novos)} | Removidos: {len(m.removidos)}"
+    )
+    for rotulo, itens in (("Subiu", m.aumentos), ("Caiu", m.reducoes)):
+        for v in itens:
+            print(f"  [{rotulo}] {v.titulo}: {_brl(v.preco_anterior)} -> {_brl(v.preco_atual)} ({v.percentual:+}%)")
+    for p in m.novos:
+        print(f"  [Novo] {p.titulo}: {_brl(p.preco)}")
+    for p in m.removidos:
+        print(f"  [Removido] {p.titulo}")
+
+
+def principal(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Monitor de preços com histórico.")
+    parser.add_argument("--db", type=Path, default=Path("dados/precos.db"), help="arquivo do banco SQLite")
+    sub = parser.add_subparsers(dest="comando", required=True)
+
+    p_coletar = sub.add_parser("coletar", help="coleta os preços e grava no histórico")
+    p_coletar.add_argument("--paginas", type=int, default=3, help="máximo de páginas (padrão: 3)")
+    p_coletar.add_argument("--atraso", type=float, default=1.0, help="segundos entre requisições (padrão: 1)")
+    p_coletar.add_argument("--fonte-local", type=Path, help="pasta com páginas HTML salvas (modo offline)")
+
+    sub.add_parser("comparar", help="mostra o que mudou entre as duas últimas coletas")
+    p_exportar = sub.add_parser("exportar", help="gera o relatório em Excel")
+    p_exportar.add_argument("--saida", type=Path, default=Path("saida/relatorio_precos.xlsx"))
+    p_exportar.add_argument(
+        "--moeda", default="R$", help='símbolo da moeda no Excel (padrão: R$; use "£" no site de demonstração)'
+    )
+
+    args = parser.parse_args(argv)
+    conexao = abrir_banco(args.db)
+    try:
+        if args.comando == "coletar":
+            fonte: Fonte
+            if args.fonte_local:
+                fonte, inicio = FonteArquivo(args.fonte_local), URL_INICIAL_LOCAL
+            else:
+                fonte, inicio = FonteHttp(atraso=args.atraso), URL_INICIAL
+            produtos = coletar(fonte, inicio, args.paginas)
+            if not produtos:
+                print("Erro: nenhum produto encontrado. O layout do site pode ter mudado.", file=sys.stderr)
+                return 1
+            salvar_coleta(conexao, produtos)
+            print(f"{len(produtos)} produtos coletados e gravados em {args.db}")
+        elif args.comando == "comparar":
+            _imprimir_mudancas(comparar(conexao))
+        else:
+            exportar_excel(conexao, args.saida, args.moeda)
+            print(f"Relatório gravado em {args.saida}")
+    except (ValueError, PermissionError, requests.RequestException, FileNotFoundError) as erro:
+        print(f"Erro: {erro}", file=sys.stderr)
+        return 1
+    finally:
+        conexao.close()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(principal())

@@ -16,6 +16,7 @@ from monitor_precos import (
     exportar_excel,
     para_decimal,
     parse_pagina,
+    principal,
     proxima_pagina,
     salvar_coleta,
 )
@@ -132,3 +133,20 @@ def test_robots_txt_bloqueia_caminho_proibido():
     regras.parse(["User-agent: *", "Disallow: /privado/"])
     assert regras.can_fetch("monitor-precos-estudo", "https://site.exemplo/catalogo/")
     assert not regras.can_fetch("monitor-precos-estudo", "https://site.exemplo/privado/x")
+
+
+def test_cli_fluxo_completo_offline(tmp_path, capsys):
+    db = str(tmp_path / "precos.db")
+    assert principal(["--db", db, "coletar", "--fonte-local", str(FIXTURES / "dia1")]) == 0
+    assert principal(["--db", db, "coletar", "--fonte-local", str(FIXTURES / "dia2")]) == 0
+    assert principal(["--db", db, "comparar"]) == 0
+    saida = capsys.readouterr().out
+    assert "Subiram: 3 | Caíram: 2 | Novos: 1 | Removidos: 1" in saida
+    destino = tmp_path / "r.xlsx"
+    assert principal(["--db", db, "exportar", "--saida", str(destino)]) == 0
+    assert destino.exists()
+
+
+def test_cli_comparar_sem_historico_devolve_erro(tmp_path, capsys):
+    assert principal(["--db", str(tmp_path / "vazio.db"), "comparar"]) == 1
+    assert "pelo menos duas coletas" in capsys.readouterr().err
