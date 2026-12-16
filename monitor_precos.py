@@ -3,11 +3,18 @@
 from __future__ import annotations
 
 import re
+import time
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
-from urllib.parse import urljoin
+from pathlib import Path
+from typing import Protocol
+from urllib import robotparser
+from urllib.parse import urljoin, urlparse
 
+import requests
 from bs4 import BeautifulSoup, Tag
+from requests.adapters import HTTPAdapter
+from urllib3.util.retry import Retry
 
 URL_INICIAL = "https://books.toscrape.com/catalogue/page-1.html"
 URL_INICIAL_LOCAL = "https://loja.exemplo/pagina-1.html"
@@ -85,3 +92,77 @@ def proxima_pagina(html: str, url_base: str) -> str | None:
     link = BeautifulSoup(html, "html.parser").select_one("li.next a")
     href = _atributo(link, "href") if link else ""
     return urljoin(url_base, href) if href else None
+
+
+# --------------------------------------------------------------------------
+# Fontes de dados (internet ou arquivos locais)
+# --------------------------------------------------------------------------
+class Fonte(Protocol):
+    """Qualquer origem de páginas: a internet ou uma pasta de arquivos."""
+
+    def obter(self, url: str) -> str: ...
+
+
+class FonteHttp:
+    """Baixa páginas respeitando o robots.txt, com pausa entre requisições e novas tentativas."""
+
+    def __init__(self, atraso: float = 1.0, timeout: float = 15.0):
+        self.atraso = atraso
+        self.timeout = timeout
+        self.sessao = requests.Session()
+        self.sessao.headers["User-Agent"] = USER_AGENT
+        tentativas = Retry(total=3, backoff_factor=1, status_forcelist=[429, 500, 502, 503, 504])
+        self.sessao.mount("https://", HTTPAdapter(max_retries=tentativas))
+        self.sessao.mount("http://", HTTPAdapter(max_retries=tentativas))
+        self._robots: dict[str, robotparser.RobotFileParser] = {}
+        self._ultima = 0.0
+
+    def _permitido(self, url: str) -> bool:
+        partes = urlparse(url)
+        origem = f"{partes.scheme}://{partes.netloc}"
+        if origem not in self._robots:
+            regras = robotparser.RobotFileParser()
+            try:
+                resposta = self.sessao.get(f"{origem}/robots.txt", timeout=self.timeout)
+                regras.parse(resposta.text.splitlines() if resposta.ok else [])
+            except requests.RequestException:
+                regras.parse([])
+            self._robots[origem] = regras
+        return self._robots[origem].can_fetch(USER_AGENT, url)
+
+    def obter(self, url: str) -> str:
+        if not self._permitido(url):
+            raise PermissionError(f"O robots.txt do site não permite coletar {url}")
+        espera = self.atraso - (time.monotonic() - self._ultima)
+        if espera > 0:
+            time.sleep(espera)
+        resposta = self.sessao.get(url, timeout=self.timeout)
+        self._ultima = time.monotonic()
+        resposta.raise_for_status()
+        resposta.encoding = "utf-8"  # evita "Â£" quando o servidor não informa o charset
+        return resposta.text
+
+
+class FonteArquivo:
+    """Lê páginas HTML salvas em uma pasta (testes e demonstração offline)."""
+
+    def __init__(self, pasta: Path):
+        self.pasta = Path(pasta)
+
+    def obter(self, url: str) -> str:
+        arquivo = self.pasta / Path(urlparse(url).path).name
+        return arquivo.read_text(encoding="utf-8")
+
+
+def coletar(fonte: Fonte, url_inicial: str, max_paginas: int = 50) -> list[Produto]:
+    """Percorre as páginas seguindo o link 'próxima' até acabar ou atingir o limite."""
+    produtos: dict[str, Produto] = {}
+    url: str | None = url_inicial
+    for _ in range(max_paginas):
+        if url is None:
+            break
+        html = fonte.obter(url)
+        for produto in parse_pagina(html, url):
+            produtos[produto.url] = produto
+        url = proxima_pagina(html, url)
+    return list(produtos.values())

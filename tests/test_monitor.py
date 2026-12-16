@@ -1,10 +1,13 @@
 from decimal import Decimal
 from pathlib import Path
+from urllib import robotparser
 
 import pytest
 
 from monitor_precos import (
     URL_INICIAL_LOCAL,
+    FonteArquivo,
+    coletar,
     para_decimal,
     parse_pagina,
     proxima_pagina,
@@ -54,3 +57,20 @@ def test_parse_pagina_ignora_cartao_malformado():
 def test_proxima_pagina():
     assert proxima_pagina(_html("dia1", 1), URL_INICIAL_LOCAL) == "https://loja.exemplo/pagina-2.html"
     assert proxima_pagina(_html("dia1", 2), "https://loja.exemplo/pagina-2.html") is None
+
+
+def test_coletar_percorre_todas_as_paginas():
+    produtos = coletar(FonteArquivo(FIXTURES / "dia1"), URL_INICIAL_LOCAL)
+    assert len(produtos) == 20
+
+
+def test_coletar_respeita_limite_de_paginas():
+    produtos = coletar(FonteArquivo(FIXTURES / "dia1"), URL_INICIAL_LOCAL, max_paginas=1)
+    assert len(produtos) == 10
+
+
+def test_robots_txt_bloqueia_caminho_proibido():
+    regras = robotparser.RobotFileParser()
+    regras.parse(["User-agent: *", "Disallow: /privado/"])
+    assert regras.can_fetch("monitor-precos-estudo", "https://site.exemplo/catalogo/")
+    assert not regras.can_fetch("monitor-precos-estudo", "https://site.exemplo/privado/x")
