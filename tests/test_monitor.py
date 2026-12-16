@@ -4,6 +4,7 @@ from pathlib import Path
 from urllib import robotparser
 
 import pytest
+from openpyxl import load_workbook
 
 from monitor_precos import (
     URL_INICIAL_LOCAL,
@@ -12,6 +13,7 @@ from monitor_precos import (
     carregar_coleta,
     coletar,
     comparar,
+    exportar_excel,
     para_decimal,
     parse_pagina,
     proxima_pagina,
@@ -112,6 +114,17 @@ def test_comparar_exige_duas_coletas():
     salvar_coleta(conexao, coletar(FonteArquivo(FIXTURES / "dia1"), URL_INICIAL_LOCAL))
     with pytest.raises(ValueError, match="pelo menos duas coletas"):
         comparar(conexao)
+
+
+def test_exportar_excel_gera_abas_e_valores(tmp_path):
+    destino = tmp_path / "relatorio.xlsx"
+    exportar_excel(_banco_com_duas_coletas(), destino)
+
+    wb = load_workbook(destino)
+    assert wb.sheetnames == ["Resumo", "Preços atuais", "Mudanças"]
+    assert wb["Preços atuais"].max_row == 1 + 20  # cabeçalho + 20 produtos da coleta mais recente
+    tipos = [linha[0] for linha in wb["Mudanças"].iter_rows(min_row=2, values_only=True)]
+    assert sorted(tipos) == sorted(["Subiu"] * 3 + ["Caiu"] * 2 + ["Novo", "Removido"])
 
 
 def test_robots_txt_bloqueia_caminho_proibido():

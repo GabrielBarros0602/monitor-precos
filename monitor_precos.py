@@ -9,12 +9,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
-from typing import Protocol
+from typing import Protocol, cast
 from urllib import robotparser
 from urllib.parse import urljoin, urlparse
 
 import requests
 from bs4 import BeautifulSoup, Tag
+from openpyxl import Workbook
+from openpyxl.styles import Alignment, Font, PatternFill
+from openpyxl.utils import get_column_letter
+from openpyxl.worksheet.properties import PageSetupProperties
+from openpyxl.worksheet.worksheet import Worksheet
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
 
@@ -278,3 +283,97 @@ def comparar(conexao: sqlite3.Connection) -> Mudancas:
         data_anterior=data_anterior,
         data_atual=data_atual,
     )
+
+
+# --------------------------------------------------------------------------
+# Relatório em Excel
+# --------------------------------------------------------------------------
+def _cabecalho(aba, colunas: list[str], larguras: list[int]) -> None:
+    aba.append(colunas)
+    for indice, largura in enumerate(larguras, start=1):
+        celula = aba.cell(row=1, column=indice)
+        celula.font = Font(bold=True, color="FFFFFF")
+        celula.fill = PatternFill("solid", fgColor=COR_CABECALHO)
+        celula.alignment = Alignment(horizontal="center")
+        aba.column_dimensions[get_column_letter(indice)].width = largura
+    aba.freeze_panes = "A2"
+
+
+def exportar_excel(conexao: sqlite3.Connection, destino: Path, moeda: str = "R$") -> None:
+    ultima = ultimas_coletas(conexao, 1)
+    if not ultima:
+        raise ValueError("Nenhuma coleta encontrada. Rode 'coletar' primeiro.")
+    id_atual, data_atual = ultima[0]
+    produtos = sorted(carregar_coleta(conexao, id_atual).values(), key=lambda p: p.titulo)
+    formato = f'"{moeda}"#,##0.00'
+
+    wb = Workbook()
+    resumo = cast(Worksheet, wb.active)
+    resumo.title = "Resumo"
+    resumo["A1"] = "Monitor de preços"
+    resumo["A1"].font = Font(size=16, bold=True, color=COR_CABECALHO)
+    linhas_resumo: list[tuple[str, str | int]] = [
+        ("Última coleta", _data_br(data_atual)),
+        ("Produtos monitorados", len(produtos)),
+    ]
+
+    try:
+        mudancas = comparar(conexao)
+        linhas_resumo += [
+            ("Coleta anterior", _data_br(mudancas.data_anterior)),
+            ("Preços que subiram", len(mudancas.aumentos)),
+            ("Preços que caíram", len(mudancas.reducoes)),
+            ("Produtos novos", len(mudancas.novos)),
+            ("Produtos removidos", len(mudancas.removidos)),
+        ]
+    except ValueError:
+        mudancas = None
+    for linha, (rotulo, valor) in enumerate(linhas_resumo, start=3):
+        resumo.cell(row=linha, column=1, value=rotulo)
+        celula_valor = resumo.cell(row=linha, column=2, value=valor)
+        celula_valor.font = Font(bold=True)
+        celula_valor.alignment = Alignment(horizontal="right")
+    resumo.column_dimensions["A"].width = 26
+    resumo.column_dimensions["B"].width = 24
+
+    atuais = wb.create_sheet("Preços atuais")
+    _cabecalho(atuais, ["Título", "Preço", "Estrelas", "Em estoque", "Link"], [48, 12, 10, 12, 60])
+    for p in produtos:
+        atuais.append([p.titulo, float(p.preco), p.estrelas, "Sim" if p.disponivel else "Não", p.url])
+        atuais.cell(row=atuais.max_row, column=2).number_format = formato
+
+    if mudancas is not None:
+        aba = wb.create_sheet("Mudanças")
+        colunas = ["Tipo", "Título", "Preço anterior", "Preço atual", "Variação", "Variação %"]
+        _cabecalho(aba, colunas, [12, 48, 16, 14, 12, 12])
+        for tipo, itens in (("Subiu", mudancas.aumentos), ("Caiu", mudancas.reducoes)):
+            for v in itens:
+                aba.append(
+                    [
+                        tipo,
+                        v.titulo,
+                        float(v.preco_anterior),
+                        float(v.preco_atual),
+                        float(v.diferenca),
+                        float(v.percentual) / 100,
+                    ]
+                )
+                linha = aba.max_row
+                for coluna in (3, 4, 5):
+                    aba.cell(row=linha, column=coluna).number_format = formato
+                aba.cell(row=linha, column=6).number_format = "0.0%"
+        for p in mudancas.novos:
+            aba.append(["Novo", p.titulo, None, float(p.preco)])
+            aba.cell(row=aba.max_row, column=4).number_format = formato
+        for p in mudancas.removidos:
+            aba.append(["Removido", p.titulo, float(p.preco), None])
+            aba.cell(row=aba.max_row, column=3).number_format = formato
+
+    for aba_pronta in wb.worksheets:  # impressão: paisagem, cabendo na largura da página
+        aba_pronta.page_setup.orientation = "landscape"
+        aba_pronta.page_setup.fitToWidth = 1
+        aba_pronta.page_setup.fitToHeight = 0
+        aba_pronta.sheet_properties.pageSetUpPr = PageSetupProperties(fitToPage=True)
+
+    destino.parent.mkdir(parents=True, exist_ok=True)
+    wb.save(destino)
