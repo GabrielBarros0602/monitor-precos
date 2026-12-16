@@ -228,3 +228,53 @@ def ultimas_coletas(conexao: sqlite3.Connection, quantidade: int) -> list[tuple[
 
 def _data_br(iso: str) -> str:
     return datetime.fromisoformat(iso).strftime("%d/%m/%Y %H:%M")
+
+
+# --------------------------------------------------------------------------
+# Comparação entre coletas
+# --------------------------------------------------------------------------
+@dataclass(frozen=True)
+class Variacao:
+    titulo: str
+    preco_anterior: Decimal
+    preco_atual: Decimal
+
+    @property
+    def diferenca(self) -> Decimal:
+        return self.preco_atual - self.preco_anterior
+
+    @property
+    def percentual(self) -> Decimal:
+        return (self.diferenca / self.preco_anterior * 100).quantize(Decimal("0.1"))
+
+
+@dataclass(frozen=True)
+class Mudancas:
+    aumentos: list[Variacao]
+    reducoes: list[Variacao]
+    novos: list[Produto]
+    removidos: list[Produto]
+    data_anterior: str
+    data_atual: str
+
+
+def comparar(conexao: sqlite3.Connection) -> Mudancas:
+    coletas = ultimas_coletas(conexao, 2)
+    if len(coletas) < 2:
+        raise ValueError("É preciso ter pelo menos duas coletas para comparar. Rode 'coletar' de novo mais tarde.")
+    (id_atual, data_atual), (id_anterior, data_anterior) = coletas
+    atual, anterior = carregar_coleta(conexao, id_atual), carregar_coleta(conexao, id_anterior)
+
+    variacoes = [
+        Variacao(atual[url].titulo, anterior[url].preco, atual[url].preco)
+        for url in atual.keys() & anterior.keys()
+        if atual[url].preco != anterior[url].preco
+    ]
+    return Mudancas(
+        aumentos=sorted((v for v in variacoes if v.diferenca > 0), key=lambda v: v.diferenca, reverse=True),
+        reducoes=sorted((v for v in variacoes if v.diferenca < 0), key=lambda v: v.diferenca),
+        novos=sorted((atual[u] for u in atual.keys() - anterior.keys()), key=lambda p: p.titulo),
+        removidos=sorted((anterior[u] for u in anterior.keys() - atual.keys()), key=lambda p: p.titulo),
+        data_anterior=data_anterior,
+        data_atual=data_atual,
+    )

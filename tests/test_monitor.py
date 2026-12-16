@@ -11,6 +11,7 @@ from monitor_precos import (
     abrir_banco,
     carregar_coleta,
     coletar,
+    comparar,
     para_decimal,
     parse_pagina,
     proxima_pagina,
@@ -85,6 +86,32 @@ def test_historico_guarda_preco_sem_perda():
     primeira = carregar_coleta(conexao, 1)
     assert len(primeira) == 20
     assert any(p.preco == Decimal("51.77") for p in primeira.values())
+
+
+def test_comparar_detecta_todas_as_mudancas():
+    mudancas = comparar(_banco_com_duas_coletas())
+
+    # aumentos ordenados do maior para o menor (+4,50, +2,50, +0,50)
+    assert [v.titulo for v in mudancas.aumentos] == [
+        "Código e Ofício",
+        "Manual do Jardim Urbano",
+        "Viagem ao Interior do Café",
+    ]
+    # reduções ordenadas da maior queda para a menor (-6,50, -6,34)
+    assert [v.titulo for v in mudancas.reducoes] == ["Fundamentos de Dados", "A Última Estação"]
+    assert [p.titulo for p in mudancas.novos] == ["Introdução à Cerâmica"]
+    assert [p.titulo for p in mudancas.removidos] == ["Matemática Sem Medo"]
+
+    codigo = mudancas.aumentos[0]
+    assert codigo.diferenca == Decimal("4.50")
+    assert codigo.percentual == Decimal("10.0")
+
+
+def test_comparar_exige_duas_coletas():
+    conexao = abrir_banco(":memory:")
+    salvar_coleta(conexao, coletar(FonteArquivo(FIXTURES / "dia1"), URL_INICIAL_LOCAL))
+    with pytest.raises(ValueError, match="pelo menos duas coletas"):
+        comparar(conexao)
 
 
 def test_robots_txt_bloqueia_caminho_proibido():
