@@ -10,3 +10,4 @@ the old one and update the status of the old one; never rewrite history.
 | ADR | Title | Status |
 |-----|-------|--------|
 | [0001](0001-decimal-prices.md) | Hold prices as Decimal in code and TEXT in SQLite | Accepted |
+| [0002](0002-polite-collection.md) | Collect politely: robots.txt, pauses, identity, bounded retries | Accepted |
