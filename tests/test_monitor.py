@@ -1,3 +1,4 @@
+from datetime import datetime
 from decimal import Decimal
 from pathlib import Path
 from urllib import robotparser
@@ -7,10 +8,13 @@ import pytest
 from monitor_precos import (
     URL_INICIAL_LOCAL,
     FonteArquivo,
+    abrir_banco,
+    carregar_coleta,
     coletar,
     para_decimal,
     parse_pagina,
     proxima_pagina,
+    salvar_coleta,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -67,6 +71,20 @@ def test_coletar_percorre_todas_as_paginas():
 def test_coletar_respeita_limite_de_paginas():
     produtos = coletar(FonteArquivo(FIXTURES / "dia1"), URL_INICIAL_LOCAL, max_paginas=1)
     assert len(produtos) == 10
+
+
+def _banco_com_duas_coletas():
+    conexao = abrir_banco(":memory:")
+    salvar_coleta(conexao, coletar(FonteArquivo(FIXTURES / "dia1"), URL_INICIAL_LOCAL), datetime(2026, 12, 1, 9, 0))
+    salvar_coleta(conexao, coletar(FonteArquivo(FIXTURES / "dia2"), URL_INICIAL_LOCAL), datetime(2026, 12, 2, 9, 0))
+    return conexao
+
+
+def test_historico_guarda_preco_sem_perda():
+    conexao = _banco_com_duas_coletas()
+    primeira = carregar_coleta(conexao, 1)
+    assert len(primeira) == 20
+    assert any(p.preco == Decimal("51.77") for p in primeira.values())
 
 
 def test_robots_txt_bloqueia_caminho_proibido():

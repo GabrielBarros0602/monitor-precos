@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import re
+import sqlite3
 import time
 from dataclasses import dataclass
+from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Protocol
@@ -166,3 +168,63 @@ def coletar(fonte: Fonte, url_inicial: str, max_paginas: int = 50) -> list[Produ
             produtos[produto.url] = produto
         url = proxima_pagina(html, url)
     return list(produtos.values())
+
+
+# --------------------------------------------------------------------------
+# Histórico em SQLite
+# --------------------------------------------------------------------------
+def abrir_banco(caminho: Path | str) -> sqlite3.Connection:
+    if str(caminho) != ":memory:":
+        Path(caminho).parent.mkdir(parents=True, exist_ok=True)
+    conexao = sqlite3.connect(caminho)
+    conexao.executescript(
+        """
+        CREATE TABLE IF NOT EXISTS coletas (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            coletado_em TEXT NOT NULL
+        );
+        CREATE TABLE IF NOT EXISTS precos (
+            coleta_id INTEGER NOT NULL REFERENCES coletas(id),
+            url TEXT NOT NULL,
+            titulo TEXT NOT NULL,
+            preco TEXT NOT NULL,          -- texto, para guardar o Decimal sem perda
+            estrelas INTEGER NOT NULL,
+            disponivel INTEGER NOT NULL,
+            PRIMARY KEY (coleta_id, url)
+        );
+        """
+    )
+    return conexao
+
+
+def salvar_coleta(conexao: sqlite3.Connection, produtos: list[Produto], quando: datetime | None = None) -> int:
+    quando = quando or datetime.now()
+    with conexao:
+        coleta_id = conexao.execute(
+            "INSERT INTO coletas (coletado_em) VALUES (?)", (quando.isoformat(timespec="seconds"),)
+        ).lastrowid
+        if coleta_id is None:  # pragma: no cover - o SQLite sempre devolve o id após um INSERT
+            raise RuntimeError("o SQLite não devolveu o id da coleta")
+        conexao.executemany(
+            "INSERT INTO precos VALUES (?, ?, ?, ?, ?, ?)",
+            [(coleta_id, p.url, p.titulo, str(p.preco), p.estrelas, int(p.disponivel)) for p in produtos],
+        )
+    return coleta_id
+
+
+def carregar_coleta(conexao: sqlite3.Connection, coleta_id: int) -> dict[str, Produto]:
+    linhas = conexao.execute(
+        "SELECT url, titulo, preco, estrelas, disponivel FROM precos WHERE coleta_id = ?", (coleta_id,)
+    )
+    return {
+        url: Produto(titulo, Decimal(preco), estrelas, bool(disp), url) for url, titulo, preco, estrelas, disp in linhas
+    }
+
+
+def ultimas_coletas(conexao: sqlite3.Connection, quantidade: int) -> list[tuple[int, str]]:
+    """Devolve [(id, data)] das coletas mais recentes, da mais nova para a mais antiga."""
+    return conexao.execute("SELECT id, coletado_em FROM coletas ORDER BY id DESC LIMIT ?", (quantidade,)).fetchall()
+
+
+def _data_br(iso: str) -> str:
+    return datetime.fromisoformat(iso).strftime("%d/%m/%Y %H:%M")
