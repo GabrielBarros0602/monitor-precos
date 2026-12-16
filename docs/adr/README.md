@@ -14,3 +14,4 @@ the old one and update the status of the old one; never rewrite history.
 | [0003](0003-page-source-interface.md) | Put page fetching behind a small Fonte interface | Accepted |
 | [0004](0004-sqlite-history.md) | Keep the price history in a single SQLite file | Accepted |
 | [0005](0005-compare-latest-two.md) | Compare only the two most recent collections | Accepted |
+| [0006](0006-empty-collection-is-an-error.md) | Treat an empty collection as an error, not as data | Accepted |
